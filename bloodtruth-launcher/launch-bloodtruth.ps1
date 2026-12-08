@@ -14,13 +14,13 @@ $defaultGamePath=Join-Path $root 'games/CUSA11108/files/uroot/eboot.bin'
 $gamePaths=@{ '1.00'=$defaultGamePath; '1.12'=$defaultGamePath }
 
 # The eboot.bin's SHA-256 tells the versions apart (a merged game's param.sfo can still say 1.00).
-# 1.00's hash isn't pinned: any other eboot.bin than 1.12's is taken as 1.00 until it's added here.
 $hash112='5245704B5E9CB453349275E1DDB1975AC87AB75A0EC4EEAEB74AE16905B70DA1'
-$hashes100=@()
+$hash100='9312B61DAF0AC023F66203F59BC3563497C26BF6E97199833B9B60CEF14B65F7'
 function Get-GameVersion([string]$ebootPath) {
     $hash=(Get-FileHash -LiteralPath $ebootPath -Algorithm SHA256).Hash
     if ($hash -eq $hash112) { return '1.12' }
-    return '1.00'
+    if ($hash -eq $hash100) { return '1.00' }
+    return $null
 }
 
 $resPresets=@(
@@ -187,7 +187,7 @@ if (-not $NoGui -and -not $ValidateOnly) {
 $GamePath=$gamePaths[$GameVersion]
 if (-not (Test-Path -LiteralPath $GamePath)) { throw "The complete extracted CUSA11108 game (version $GameVersion) is required: $GamePath" }
 $foundVersion=Get-GameVersion $GamePath
-if ($hashes100.Count -gt 0 -and $foundVersion -eq '1.00' -and ((Get-FileHash -LiteralPath $GamePath -Algorithm SHA256).Hash -notin $hashes100)) { throw 'This eboot.bin is neither Blood & Truth 1.00 nor 1.12.' }
+if (-not $foundVersion) { throw 'This eboot.bin is neither Blood & Truth 1.00 nor 1.12.' }
 if ($foundVersion -ne $GameVersion) { throw "That eboot.bin is version $foundVersion, but $GameVersion is selected: choose $foundVersion, or the eboot.bin of $GameVersion." }
 if (-not (Test-Path -LiteralPath (Join-Path (Split-Path $GamePath -Parent) 'sce_sys/param.sfo'))) { throw 'The game metadata is missing.' }
 New-Item -ItemType Directory -Path (Join-Path $PSScriptRoot 'user/log') -Force | Out-Null
