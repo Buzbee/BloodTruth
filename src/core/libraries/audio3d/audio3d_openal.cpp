@@ -1499,8 +1499,7 @@ static u32 ProcessMixQueue(Port& port) {
         const float peak =
             std::max(std::abs(mix_float[f * 2]), std::abs(mix_float[f * 2 + 1]));
         const float target = peak > 1.0f ? 1.0f / peak : 1.0f;
-        limiter_gain =
-            target < limiter_gain ? target : limiter_gain + (target - limiter_gain) * 0.0004f;
+        limiter_gain += (target - limiter_gain) * (target < limiter_gain ? 0.02f : 0.0004f);
         mix_float[f * 2] *= limiter_gain;
         mix_float[f * 2 + 1] *= limiter_gain;
     }

@@ -428,9 +428,9 @@ private:
         for (u32 i = 0; i < frames; i++) {
             const float peak = std::max(std::abs(out[i * 2]), std::abs(out[i * 2 + 1]));
             const float target = peak > 1.0f ? 1.0f / peak : 1.0f;
-            gain = target < gain ? target : gain + (target - gain) * 0.0004f;
-            out[i * 2] *= gain;
-            out[i * 2 + 1] *= gain;
+            gain += (target - gain) * (target < gain ? 0.02f : 0.0004f);
+            out[i * 2] = std::clamp(out[i * 2] * gain, -1.0f, 1.0f);
+            out[i * 2 + 1] = std::clamp(out[i * 2 + 1] * gain, -1.0f, 1.0f);
         }
         limiter_gain = std::isfinite(gain) ? gain : 1.0f;
     }
