@@ -1494,16 +1494,7 @@ static u32 ProcessMixQueue(Port& port) {
     // and scratchy. What would pass it is turned down as a whole, smoothly, instead; the clamp
     // stays as the last guard.
     static_assert(AUDIO3D_OUTPUT_NUM_CHANNELS == 2, "the limiter below pairs left and right");
-    float limiter_gain = port.limiter_gain;
-    for (u32 f = 0; f < granularity; f++) {
-        const float peak =
-            std::max(std::abs(mix_float[f * 2]), std::abs(mix_float[f * 2 + 1]));
-        const float target = peak > 1.0f ? 1.0f / peak : 1.0f;
-        limiter_gain += (target - limiter_gain) * (target < limiter_gain ? 0.02f : 0.0004f);
-        mix_float[f * 2] *= limiter_gain;
-        mix_float[f * 2 + 1] *= limiter_gain;
-    }
-    port.limiter_gain = std::isfinite(limiter_gain) ? limiter_gain : 1.0f;
+    port.limiter.Process(mix_float, granularity);
 
     for (u32 i = 0; i < out_samples; i++) {
         float v = std::clamp(mix_float[i], -1.0f, 1.0f);

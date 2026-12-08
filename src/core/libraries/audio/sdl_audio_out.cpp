@@ -15,6 +15,7 @@
 #include "core/emulator_settings.h"
 #include "core/libraries/audio/audioout.h"
 #include "core/libraries/audio/audioout_backend.h"
+#include "core/libraries/audio/stereo_limiter.h"
 #include "core/libraries/kernel/threads.h"
 
 // SIMD support detection
@@ -87,7 +88,7 @@ public:
         const u64 current_time = Kernel::sceKernelGetProcessTime();
         convert(ptr, internal_buffer, buffer_frames, nullptr);
         if (ps4_downmix) {
-            LimitStereo(static_cast<float*>(internal_buffer), buffer_frames);
+            limiter.Process(static_cast<float*>(internal_buffer), buffer_frames);
         }
         HandleTiming(current_time);
 
@@ -423,18 +424,6 @@ private:
     // Front, centre and both surround pairs summed can reach about three times full scale, which
     // the device clips: loud and scratchy, with speech (the centre) buried under the effects.
     // What would pass full scale is turned down as a whole, smoothly, rather than clipped.
-    void LimitStereo(float* out, u32 frames) {
-        float gain = limiter_gain;
-        for (u32 i = 0; i < frames; i++) {
-            const float peak = std::max(std::abs(out[i * 2]), std::abs(out[i * 2 + 1]));
-            const float target = peak > 1.0f ? 1.0f / peak : 1.0f;
-            gain += (target - gain) * (target < gain ? 0.02f : 0.0004f);
-            out[i * 2] = std::clamp(out[i * 2] * gain, -1.0f, 1.0f);
-            out[i * 2 + 1] = std::clamp(out[i * 2 + 1] * gain, -1.0f, 1.0f);
-        }
-        limiter_gain = std::isfinite(gain) ? gain : 1.0f;
-    }
-
     static void DownmixS16_8CHToStereoPS4(const void* src, void* dst, u32 frames, const float*) {
         constexpr float INV = 1.0f / 32768.0f;
         const s16* s = static_cast<const s16*>(src);
@@ -664,7 +653,7 @@ private:
     const bool is_std;
     // Set when the output device is stereo and we fold 5.1/7.1 ourselves.
     bool ps4_downmix{false};
-    float limiter_gain{1.0f};
+    StereoLimiter limiter;
     const std::array<int, 8> channel_layout;
 
     alignas(64) u64 period_us{0};
