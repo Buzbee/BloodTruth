@@ -1,5 +1,6 @@
 ﻿param(
     [string]$GamePath,
+    [ValidateSet('1.00','1.12')][string]$GameVersion='1.12',
     [ValidateSet(0,30,60)][int]$MirrorFps=30,
     [ValidateSet('Original','Native','1.25x','High','1.75x','2.0x','2.25x','2.5x','Ultra8x','3.0x')][string]$Resolution='Native',
     [switch]$NoGui,
@@ -9,6 +10,31 @@
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot -Parent
 $settingsFile=Join-Path $PSScriptRoot 'launcher-settings.json'
+$defaultGamePath=Join-Path $root 'games/CUSA11108/files/uroot/eboot.bin'
+$gamePaths=@{ '1.00'=$defaultGamePath; '1.12'=$defaultGamePath }
+
+# The game's version, from its param.sfo (APP_VER, e.g. 01.12), or $null if it can't be read.
+function Get-GameVersion([string]$ebootPath) {
+    try {
+        $sfo=Join-Path (Split-Path $ebootPath -Parent) 'sce_sys/param.sfo'
+        $b=[IO.File]::ReadAllBytes($sfo)
+        if ($b.Length -lt 20 -or $b[1] -ne 0x50 -or $b[2] -ne 0x53 -or $b[3] -ne 0x46) { return $null }
+        $keys=[BitConverter]::ToUInt32($b,8); $data=[BitConverter]::ToUInt32($b,12); $count=[BitConverter]::ToUInt32($b,16)
+        $found=@{}
+        for ($i=0; $i -lt $count; $i++) {
+            $e=20+16*$i
+            $k=$keys+[BitConverter]::ToUInt16($b,$e)
+            $name=''
+            while ($b[$k] -ne 0) { $name+=[char]$b[$k]; $k++ }
+            $len=[BitConverter]::ToUInt32($b,$e+4); $off=$data+[BitConverter]::ToUInt32($b,$e+12)
+            if ($name -in @('APP_VER','TITLE_ID')) { $found[$name]=[Text.Encoding]::UTF8.GetString($b,$off,$len).TrimEnd([char]0) }
+        }
+        if ($found['TITLE_ID'] -ne 'CUSA11108') { return $null }
+        $ver=$found['APP_VER']
+        if ($ver -match '^0?(\d+)\.(\d+)$') { return ('{0}.{1:00}' -f [int]$Matches[1],[int]$Matches[2]) }
+        return $null
+    } catch { return $null }
+}
 
 $resPresets=@(
     [pscustomobject]@{ Key='Native';   Label='Native  - 960 x 1088 per eye (1.0x fixed, fastest)' },
@@ -30,10 +56,13 @@ if (-not $PSBoundParameters.ContainsKey('Resolution') -and -not $PSBoundParamete
         if ($saved.Resolution -and ($saved.Resolution -in $resKeys)) { $Resolution=$saved.Resolution }
         if ($null -ne $saved.MirrorFps -and ($saved.MirrorFps -in @(0,30,60))) { $MirrorFps=[int]$saved.MirrorFps }
         if (-not $PSBoundParameters.ContainsKey('OriginalMoveOrder') -and $null -ne $saved.OriginalMoveOrder) { $OriginalMoveOrder=[bool]$saved.OriginalMoveOrder }
-        if (-not $GamePath -and $saved.GamePath -and (Test-Path -LiteralPath $saved.GamePath)) { $GamePath=$saved.GamePath }
+        if ($saved.GamePath100) { $gamePaths['1.00']=$saved.GamePath100 }
+        if ($saved.GamePath112) { $gamePaths['1.12']=$saved.GamePath112 }
+        if ($saved.GamePath -and -not $saved.GamePath112 -and -not $saved.GamePath100) { $legacyVersion=if ((Get-GameVersion $saved.GamePath) -eq '1.00') { '1.00' } else { '1.12' }; $gamePaths[$legacyVersion]=$saved.GamePath }
+        if (-not $PSBoundParameters.ContainsKey('GameVersion') -and $saved.GameVersion -in @('1.00','1.12')) { $GameVersion=$saved.GameVersion }
     } catch { }
 }
-if (-not $GamePath) { $GamePath=Join-Path $root 'games/CUSA11108/files/uroot/eboot.bin' }
+if ($GamePath) { $gamePaths[$GameVersion]=$GamePath }
 
 if (-not $NoGui -and -not $ValidateOnly) {
     Add-Type -AssemblyName System.Windows.Forms
@@ -49,7 +78,7 @@ if (-not $NoGui -and -not $ValidateOnly) {
     $form.Font=New-Object Drawing.Font('Segoe UI',9.5)
 
     $header=New-Object Windows.Forms.Label
-    $header.Text='Blood & Truth (CUSA11108 v1.00) — PC VR OpenXR'
+    $header.Text='Blood & Truth (CUSA11108) — PC VR OpenXR'
     $header.Font=New-Object Drawing.Font('Segoe UI',11,[Drawing.FontStyle]::Bold)
     $header.SetBounds(16,14,568,24)
     $form.Controls.Add($header)
@@ -59,14 +88,33 @@ if (-not $NoGui -and -not $ValidateOnly) {
     $sub.SetBounds(16,40,568,20)
     $form.Controls.Add($sub)
 
+    $lblVersion=New-Object Windows.Forms.Label
+    $lblVersion.Text='Game version:'
+    $lblVersion.SetBounds(16,64,100,20)
+    $form.Controls.Add($lblVersion)
+
+    $versionBox=New-Object Windows.Forms.ComboBox
+    $versionBox.DropDownStyle='DropDownList'
+    $versionBox.SetBounds(120,61,140,26)
+    [void]$versionBox.Items.Add('1.12')
+    [void]$versionBox.Items.Add('1.00')
+    $versionBox.SelectedIndex=[array]::IndexOf(@('1.12','1.00'),$GameVersion)
+    $form.Controls.Add($versionBox)
+
     $lblPath=New-Object Windows.Forms.Label
-    $lblPath.Text='Game eboot.bin:'
-    $lblPath.SetBounds(16,70,140,20)
+    $lblPath.Text='Game eboot.bin for this version:'
+    $lblPath.SetBounds(280,64,304,20)
     $form.Controls.Add($lblPath)
 
     $pathBox=New-Object Windows.Forms.TextBox
-    $pathBox.Text=$GamePath
+    $pathBox.Text=$gamePaths[$GameVersion]
     $pathBox.SetBounds(16,92,482,25)
+    $script:shownVersion=$GameVersion
+    $versionBox.Add_SelectedIndexChanged({
+        $gamePaths[$script:shownVersion]=$pathBox.Text
+        $script:shownVersion=[string]$versionBox.SelectedItem
+        $pathBox.Text=$gamePaths[$script:shownVersion]
+    })
     $form.Controls.Add($pathBox)
 
     $browse=New-Object Windows.Forms.Button
@@ -129,6 +177,8 @@ if (-not $NoGui -and -not $ValidateOnly) {
     $form.AcceptButton=$play
 
     if ($form.ShowDialog() -ne 'OK') { $form.Dispose(); return }
+    $GameVersion=[string]$versionBox.SelectedItem
+    $gamePaths[$GameVersion]=$pathBox.Text
     $GamePath=$pathBox.Text
     $MirrorFps=@(30,60,0)[$mirror.SelectedIndex]
     $Resolution=$resKeys[$resolutionBox.SelectedIndex]
@@ -137,7 +187,9 @@ if (-not $NoGui -and -not $ValidateOnly) {
 
     try {
         [ordered]@{
-            GamePath=$GamePath
+            GameVersion=$GameVersion
+            GamePath100=$gamePaths['1.00']
+            GamePath112=$gamePaths['1.12']
             Resolution=$Resolution
             MirrorFps=$MirrorFps
             OriginalMoveOrder=[bool]$OriginalMoveOrder
@@ -145,8 +197,12 @@ if (-not $NoGui -and -not $ValidateOnly) {
     } catch { }
 }
 
-if (-not (Test-Path -LiteralPath $GamePath)) { throw 'The complete extracted CUSA11108 game is required at games/CUSA11108/files/uroot.' }
-if ((Get-FileHash -LiteralPath $GamePath).Hash -ne '5245704B5E9CB453349275E1DDB1975AC87AB75A0EC4EEAEB74AE16905B70DA1') { throw 'This prototype requires Blood & Truth CUSA11108 version 1.12.' }
+$GamePath=$gamePaths[$GameVersion]
+if (-not (Test-Path -LiteralPath $GamePath)) { throw "The complete extracted CUSA11108 game (version $GameVersion) is required: $GamePath" }
+$foundVersion=Get-GameVersion $GamePath
+if (-not $foundVersion) { throw 'This is not Blood & Truth CUSA11108 (its sce_sys/param.sfo is missing or not CUSA11108).' }
+if ($foundVersion -notin @('1.00','1.12')) { throw "Blood & Truth version $foundVersion isn't supported: use 1.00 or 1.12." }
+if ($foundVersion -ne $GameVersion) { throw "That folder holds version $foundVersion, but $GameVersion is selected: choose $foundVersion, or the eboot.bin of $GameVersion." }
 if (-not (Test-Path -LiteralPath (Join-Path (Split-Path $GamePath -Parent) 'sce_sys/param.sfo'))) { throw 'The game metadata is missing.' }
 New-Item -ItemType Directory -Path (Join-Path $PSScriptRoot 'user/log') -Force | Out-Null
 foreach ($name in @('config','users')) {
@@ -172,7 +228,7 @@ $exe=Join-Path $PSScriptRoot 'shadps4.exe'
 if (-not (Test-Path $exe)) { throw 'Emulator executable is missing.' }
 $resolutionHelper=Join-Path $PSScriptRoot 'set-native-resolution.ps1'
 if ($Resolution -ne 'Original' -and -not (Test-Path -LiteralPath $resolutionHelper)) { throw 'Native resolution helper is missing.' }
-if ($ValidateOnly) { [pscustomobject]@{GamePath=$GamePath;Executable=$exe;MirrorFps=$MirrorFps;Resolution=$Resolution}; return }
+if ($ValidateOnly) { [pscustomobject]@{GameVersion=$GameVersion;GamePath=$GamePath;Executable=$exe;MirrorFps=$MirrorFps;Resolution=$Resolution}; return }
 if (Get-Process shadps4 -ErrorAction SilentlyContinue) { throw 'Close the running emulator first.' }
 
 $env:SHADPS4_OPENXR='1'; $env:SHADPS4_VR='1'
@@ -192,6 +248,6 @@ if ($Resolution -ne 'Original') {
     if (-not (Test-Path -LiteralPath $shell)) { $shell=Join-Path $PSHOME 'pwsh.exe' }
     $resolutionProcess=Start-Process -FilePath $shell -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File',('"'+$resolutionHelper+'"'),'-GameProcessId',$process.Id,'-Resolution',$Resolution,'-InstallPath',('"'+$PSScriptRoot+'"')) -WindowStyle Hidden -PassThru
 }
-Write-Host "Blood & Truth started ($Resolution). Log: $PSScriptRoot\user\log\shad_log.txt"
+Write-Host "Blood & Truth $GameVersion started ($Resolution). Log: $PSScriptRoot\user\log\shad_log.txt"
 $process.WaitForExit()
 if ($process.ExitCode -ne 0) { throw "Blood & Truth ended with code $($process.ExitCode). See user\log\shad_log.txt." }
