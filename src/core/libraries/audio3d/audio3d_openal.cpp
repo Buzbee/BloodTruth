@@ -520,8 +520,37 @@ static float SpreadToRadius(const OrbisAudio3dPosition& pos, float spread,
     return std::min(distance * std::tan(spread * 0.5f), MAX_RADIUS);
 }
 
+// Turns a block of float samples that pass full scale down as a whole, so the conversion to s16 below doesn't hard
+// clip them (the harsh distortion of a loud sound). `gain` is carried from block to block: it comes down within
+// the first ~1 ms (a short ramp, not a step) and goes back up slowly.
+static void BlockLimit(float* samples, const u32 count, const u32 channels, float& gain) {
+    float peak = 0.0f;
+    for (u32 i = 0; i < count; i++) {
+        peak = std::max(peak, std::abs(samples[i]));
+    }
+    const float target = peak > 1.0f ? 1.0f / peak : 1.0f;
+    const u32 frames = channels != 0 ? count / channels : 0;
+    const float start = gain;
+    float end = start;
+    u32 ramp = frames;
+    if (target < start) {
+        end = target;
+        ramp = std::min<u32>(frames, 48);
+    } else {
+        end = std::min(target, start + 0.15f); // up to 15% per block
+    }
+    for (u32 i = 0; i < frames; i++) {
+        const float t = ramp != 0 ? std::min(1.0f, static_cast<float>(i + 1) / static_cast<float>(ramp)) : 1.0f;
+        const float g = start + (end - start) * t;
+        for (u32 c = 0; c < channels; c++) {
+            samples[i * channels + c] *= g;
+        }
+    }
+    gain = std::isfinite(end) ? end : 1.0f;
+}
+
 static const s16* ConvertObjectFrameToMonoS16(Port& port, const AudioData& data,
-                                              const u32 granularity) {
+                                              const u32 granularity, float* limit_gain = nullptr) {
     auto& out = port.spatial_scratch;
     out.assign(granularity, 0);
 
@@ -543,12 +572,18 @@ static const s16* ConvertObjectFrameToMonoS16(Port& port, const AudioData& data,
         }
     } else { // FLOAT input
         const float* src = reinterpret_cast<const float*>(data.sample_buffer);
+        std::vector<float> mono(frames);
         for (u32 i = 0; i < frames; i++) {
             float sum = 0.0f;
             for (u32 c = 0; c < channels; c++) {
                 sum += src[i * channels + c];
             }
-            const float v = std::clamp(sum / static_cast<float>(channels), -1.0f, 1.0f);
+            mono[i] = sum / static_cast<float>(channels);
+        }
+        float unused_gain = 1.0f;
+        BlockLimit(mono.data(), frames, 1, limit_gain != nullptr ? *limit_gain : unused_gain);
+        for (u32 i = 0; i < frames; i++) {
+            const float v = std::clamp(mono[i], -1.0f, 1.0f);
             out[i] = static_cast<s16>(v * 32767.0f);
         }
     }
@@ -558,8 +593,9 @@ static const s16* ConvertObjectFrameToMonoS16(Port& port, const AudioData& data,
 
 static const s16* ConvertObjectFrameToPassthroughS16(Port& port, const AudioData& data,
                                                      const u32 granularity,
-                                                     const OrbisAudio3dPassthrough passthrough) {
-    const s16* mono = ConvertObjectFrameToMonoS16(port, data, granularity);
+                                                     const OrbisAudio3dPassthrough passthrough,
+                                                     float* limit_gain = nullptr) {
+    const s16* mono = ConvertObjectFrameToMonoS16(port, data, granularity, limit_gain);
 
     auto& out = port.spatial_scratch_stereo;
     out.assign(granularity * 2, 0);
@@ -670,7 +706,7 @@ static s32 SpatialSubmitBundle(Port& port, SpatialFrameBundle& bundle,
                         alSource3f(src.source, AL_POSITION, 0.0f, 0.0f, 0.0f);
 
                         const s16* stereo = ConvertObjectFrameToPassthroughS16(
-                            port, frame.pcm, granularity, frame.passthrough);
+                            port, frame.pcm, granularity, frame.passthrough, &src.limit_gain);
                         if (!SpatialUploadLocked(src, stereo, granularity * 2 * sizeof(s16),
                                                  AL_FORMAT_STEREO16)) {
                             LOG_WARNING(Lib_Audio3d, "Object {} ring full, dropping frame",
@@ -690,7 +726,7 @@ static s32 SpatialSubmitBundle(Port& port, SpatialFrameBundle& bundle,
                         }
                     }
 
-                    const s16* mono = ConvertObjectFrameToMonoS16(port, frame.pcm, granularity);
+                    const s16* mono = ConvertObjectFrameToMonoS16(port, frame.pcm, granularity, &src.limit_gain);
                     if (!SpatialUploadLocked(src, mono, granularity * sizeof(s16),
                                              AL_FORMAT_MONO16)) {
                         LOG_WARNING(Lib_Audio3d, "Object {} ring full, dropping frame",
@@ -1539,9 +1575,16 @@ static u32 ProcessMixQueue(Port& port) {
                     }
                 } else { // FLOAT
                     const float* src = reinterpret_cast<const float*>(data.sample_buffer);
+                    std::vector<float> bed(size_t(frames) * bed_ch, 0.0f);
                     for (u32 i = 0; i < frames; i++) {
                         for (u32 c = 0; c < copy_ch; c++) {
-                            const float v = std::clamp(src[i * src_ch + c], -1.0f, 1.0f);
+                            bed[i * bed_ch + c] = src[i * src_ch + c];
+                        }
+                    }
+                    BlockLimit(bed.data(), frames * bed_ch, bed_ch, port.bed_limit_gain);
+                    for (u32 i = 0; i < frames; i++) {
+                        for (u32 c = 0; c < copy_ch; c++) {
+                            const float v = std::clamp(bed[i * bed_ch + c], -1.0f, 1.0f);
                             native[i * bed_ch + c] = static_cast<s16>(v * 32767.0f);
                         }
                     }

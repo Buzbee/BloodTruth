@@ -129,6 +129,7 @@ struct SpatialSource {
     u32 source{0};
     std::vector<u32> buffers;   // ALuint ring, sized queue_depth + slack
     std::vector<u32> available; // reclaimed / never-queued buffer ids
+    float limit_gain{1.0f};     // BlockLimit's gain for this source's last buffer
 };
 
 struct ObjectState {
@@ -182,6 +183,7 @@ struct Port {
     u64 period_us{0};
     u64 last_volume_check_us{0};
     float current_gain{-1.0f};
+    float bed_limit_gain{1.0f}; // BlockLimit's gain for the native surround bed
     Libraries::AudioOut::StereoLimiter limiter; // keeps the mix within full scale
     SpatialSource bed;
     u32 bed_channels{2};
