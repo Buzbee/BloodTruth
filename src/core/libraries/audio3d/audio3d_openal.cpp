@@ -6,6 +6,8 @@
 #include <chrono>
 #include <cmath>
 #include <thread>
+#include <cstdlib>
+#include <string_view>
 #include <vector>
 #include <AL/al.h>
 #include <AL/alc.h>
@@ -377,6 +379,14 @@ static bool EnsureSpatial(Port& port) {
     }
     port.spatial_init_attempted = true;
 
+    // SHADPS4_AUDIO3D_SPATIAL=0 mixes the objects on the CPU to stereo (the AudioOut path) instead of giving
+    // them to OpenAL to position, to tell the two apart by ear.
+    if (const char* spatial_env = std::getenv("SHADPS4_AUDIO3D_SPATIAL");
+        spatial_env != nullptr && std::string_view{spatial_env} == "0") {
+        LOG_WARNING(Lib_Audio3d, "SHADPS4_AUDIO3D_SPATIAL=0: using the AudioOut path (objects mixed to stereo)");
+        return false;
+    }
+
     port.device_name = EmulatorSettings.GetOpenALMainOutputDevice();
     auto& device = AudioOut::OpenALDevice::GetInstance();
 
@@ -420,6 +430,7 @@ static bool EnsureSpatial(Port& port) {
             }
         }
     }
+    LOG_INFO(Lib_Audio3d, "Spatial OpenAL output active on '{}'", port.device_name);
     if (port.bed_channels != 2) {
         LOG_INFO(Lib_Audio3d, "Surround endpoint: bed kept native at {} channels",
                  port.bed_channels);
