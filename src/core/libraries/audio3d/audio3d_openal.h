@@ -133,6 +133,7 @@ struct SpatialSource {
 
 struct ObjectState {
     std::deque<AudioData> pcm_queue;
+    float last_gain = -1.0f; // the gain the last buffer ended on (the next one ramps from it); -1 if none
     std::unordered_map<u32, std::vector<u8>> persistent_attributes;
     SpatialSource al;
     bool unreserved{false};

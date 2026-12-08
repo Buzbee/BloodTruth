@@ -1351,11 +1351,18 @@ static u32 ProcessMixQueue(Port& port) {
     if (!mix_float)
         return ORBIS_AUDIO3D_ERROR_OUT_OF_MEMORY;
 
-    auto mix_in = [&](std::deque<AudioData>& queue, const float gain) {
+    // `last_gain` is the object's gain at the end of its last buffer: this one ramps from it to `gain`, so
+    // a sound whose gain changes at every buffer (a train passing) isn't stepped, which buzzes.
+    auto mix_in = [&](std::deque<AudioData>& queue, const float gain, float* last_gain = nullptr) {
         if (queue.empty())
             return;
 
-        if (gain == 0.0f) {
+        const float start_gain = (last_gain != nullptr && *last_gain >= 0.0f) ? *last_gain : gain;
+        if (last_gain != nullptr) {
+            *last_gain = gain;
+        }
+
+        if (gain == 0.0f && start_gain == 0.0f) {
             AudioData data = queue.front();
             queue.pop_front();
             std::free(data.sample_buffer);
@@ -1367,6 +1374,7 @@ static u32 ProcessMixQueue(Port& port) {
 
         const u32 frames = std::min(granularity, data.num_samples);
         const u32 channels = data.num_channels;
+        const float gain_step = frames != 0 ? (gain - start_gain) / static_cast<float>(frames) : 0.0f;
 
         if (data.format == OrbisAudio3dFormat::ORBIS_AUDIO3D_FORMAT_S16) {
             const s16* src = reinterpret_cast<const s16*>(data.sample_buffer);
@@ -1407,8 +1415,9 @@ static u32 ProcessMixQueue(Port& port) {
                     }
                 }
 
-                mix_float[i * 2 + 0] += left * gain;
-                mix_float[i * 2 + 1] += right * gain;
+                const float frame_gain = start_gain + gain_step * static_cast<float>(i + 1);
+                mix_float[i * 2 + 0] += left * frame_gain;
+                mix_float[i * 2 + 1] += right * frame_gain;
             }
         } else { // FLOAT input
             const float* src = reinterpret_cast<const float*>(data.sample_buffer);
@@ -1447,8 +1456,9 @@ static u32 ProcessMixQueue(Port& port) {
                     }
                 }
 
-                mix_float[i * 2 + 0] += left * gain;
-                mix_float[i * 2 + 1] += right * gain;
+                const float frame_gain = start_gain + gain_step * static_cast<float>(i + 1);
+                mix_float[i * 2 + 0] += left * frame_gain;
+                mix_float[i * 2 + 1] += right * frame_gain;
             }
         }
 
@@ -1480,7 +1490,7 @@ static u32 ProcessMixQueue(Port& port) {
         }
     } else {
         for (auto& [obj_id, obj] : port.objects) {
-            mix_in(obj.pcm_queue, GetObjectGain(obj));
+            mix_in(obj.pcm_queue, GetObjectGain(obj), &obj.last_gain);
         }
     }
 
