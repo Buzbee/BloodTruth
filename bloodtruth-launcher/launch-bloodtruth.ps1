@@ -13,27 +13,14 @@ $settingsFile=Join-Path $PSScriptRoot 'launcher-settings.json'
 $defaultGamePath=Join-Path $root 'games/CUSA11108/files/uroot/eboot.bin'
 $gamePaths=@{ '1.00'=$defaultGamePath; '1.12'=$defaultGamePath }
 
-# The game's version, from its param.sfo (APP_VER, e.g. 01.12), or $null if it can't be read.
+# The eboot.bin's SHA-256 tells the versions apart (a merged game's param.sfo can still say 1.00).
+# 1.00's hash isn't pinned: any other eboot.bin than 1.12's is taken as 1.00 until it's added here.
+$hash112='5245704B5E9CB453349275E1DDB1975AC87AB75A0EC4EEAEB74AE16905B70DA1'
+$hashes100=@()
 function Get-GameVersion([string]$ebootPath) {
-    try {
-        $sfo=Join-Path (Split-Path $ebootPath -Parent) 'sce_sys/param.sfo'
-        $b=[IO.File]::ReadAllBytes($sfo)
-        if ($b.Length -lt 20 -or $b[1] -ne 0x50 -or $b[2] -ne 0x53 -or $b[3] -ne 0x46) { return $null }
-        $keys=[BitConverter]::ToUInt32($b,8); $data=[BitConverter]::ToUInt32($b,12); $count=[BitConverter]::ToUInt32($b,16)
-        $found=@{}
-        for ($i=0; $i -lt $count; $i++) {
-            $e=20+16*$i
-            $k=$keys+[BitConverter]::ToUInt16($b,$e)
-            $name=''
-            while ($b[$k] -ne 0) { $name+=[char]$b[$k]; $k++ }
-            $len=[BitConverter]::ToUInt32($b,$e+4); $off=$data+[BitConverter]::ToUInt32($b,$e+12)
-            if ($name -in @('APP_VER','TITLE_ID')) { $found[$name]=[Text.Encoding]::UTF8.GetString($b,$off,$len).TrimEnd([char]0) }
-        }
-        if ($found['TITLE_ID'] -ne 'CUSA11108') { return $null }
-        $ver=$found['APP_VER']
-        if ($ver -match '^0?(\d+)\.(\d+)$') { return ('{0}.{1:00}' -f [int]$Matches[1],[int]$Matches[2]) }
-        return $null
-    } catch { return $null }
+    $hash=(Get-FileHash -LiteralPath $ebootPath -Algorithm SHA256).Hash
+    if ($hash -eq $hash112) { return '1.12' }
+    return '1.00'
 }
 
 $resPresets=@(
@@ -58,7 +45,7 @@ if (-not $PSBoundParameters.ContainsKey('Resolution') -and -not $PSBoundParamete
         if (-not $PSBoundParameters.ContainsKey('OriginalMoveOrder') -and $null -ne $saved.OriginalMoveOrder) { $OriginalMoveOrder=[bool]$saved.OriginalMoveOrder }
         if ($saved.GamePath100) { $gamePaths['1.00']=$saved.GamePath100 }
         if ($saved.GamePath112) { $gamePaths['1.12']=$saved.GamePath112 }
-        if ($saved.GamePath -and -not $saved.GamePath112 -and -not $saved.GamePath100) { $legacyVersion=if ((Get-GameVersion $saved.GamePath) -eq '1.00') { '1.00' } else { '1.12' }; $gamePaths[$legacyVersion]=$saved.GamePath }
+        if ($saved.GamePath -and -not $saved.GamePath112 -and -not $saved.GamePath100) { $legacyVersion=if ((Test-Path -LiteralPath $saved.GamePath) -and (Get-GameVersion $saved.GamePath) -eq '1.00') { '1.00' } else { '1.12' }; $gamePaths[$legacyVersion]=$saved.GamePath }
         if (-not $PSBoundParameters.ContainsKey('GameVersion') -and $saved.GameVersion -in @('1.00','1.12')) { $GameVersion=$saved.GameVersion }
     } catch { }
 }
@@ -200,9 +187,8 @@ if (-not $NoGui -and -not $ValidateOnly) {
 $GamePath=$gamePaths[$GameVersion]
 if (-not (Test-Path -LiteralPath $GamePath)) { throw "The complete extracted CUSA11108 game (version $GameVersion) is required: $GamePath" }
 $foundVersion=Get-GameVersion $GamePath
-if (-not $foundVersion) { throw 'This is not Blood & Truth CUSA11108 (its sce_sys/param.sfo is missing or not CUSA11108).' }
-if ($foundVersion -notin @('1.00','1.12')) { throw "Blood & Truth version $foundVersion isn't supported: use 1.00 or 1.12." }
-if ($foundVersion -ne $GameVersion) { throw "That folder holds version $foundVersion, but $GameVersion is selected: choose $foundVersion, or the eboot.bin of $GameVersion." }
+if ($hashes100.Count -gt 0 -and $foundVersion -eq '1.00' -and ((Get-FileHash -LiteralPath $GamePath -Algorithm SHA256).Hash -notin $hashes100)) { throw 'This eboot.bin is neither Blood & Truth 1.00 nor 1.12.' }
+if ($foundVersion -ne $GameVersion) { throw "That eboot.bin is version $foundVersion, but $GameVersion is selected: choose $foundVersion, or the eboot.bin of $GameVersion." }
 if (-not (Test-Path -LiteralPath (Join-Path (Split-Path $GamePath -Parent) 'sce_sys/param.sfo'))) { throw 'The game metadata is missing.' }
 New-Item -ItemType Directory -Path (Join-Path $PSScriptRoot 'user/log') -Force | Out-Null
 foreach ($name in @('config','users')) {
