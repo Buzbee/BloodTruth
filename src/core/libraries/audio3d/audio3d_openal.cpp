@@ -6,6 +6,9 @@
 #include <chrono>
 #include <cmath>
 #include <thread>
+#include <cstdio>
+#include <cstdlib>
+#include <string_view>
 #include <vector>
 #include <AL/al.h>
 #include <AL/alc.h>
@@ -377,6 +380,14 @@ static bool EnsureSpatial(Port& port) {
     }
     port.spatial_init_attempted = true;
 
+    // SHADPS4_AUDIO3D_SPATIAL=0 mixes the objects on the CPU to stereo (the AudioOut path) instead of giving
+    // them to OpenAL to position, to tell the two apart by ear.
+    if (const char* spatial_env = std::getenv("SHADPS4_AUDIO3D_SPATIAL");
+        spatial_env != nullptr && std::string_view{spatial_env} == "0") {
+        LOG_WARNING(Lib_Audio3d, "SHADPS4_AUDIO3D_SPATIAL=0: using the AudioOut path (objects mixed to stereo)");
+        return false;
+    }
+
     port.device_name = EmulatorSettings.GetOpenALMainOutputDevice();
     auto& device = AudioOut::OpenALDevice::GetInstance();
 
@@ -420,6 +431,7 @@ static bool EnsureSpatial(Port& port) {
             }
         }
     }
+    LOG_INFO(Lib_Audio3d, "Spatial OpenAL output active on '{}'", port.device_name);
     if (port.bed_channels != 2) {
         LOG_INFO(Lib_Audio3d, "Surround endpoint: bed kept native at {} channels",
                  port.bed_channels);
@@ -520,8 +532,37 @@ static float SpreadToRadius(const OrbisAudio3dPosition& pos, float spread,
     return std::min(distance * std::tan(spread * 0.5f), MAX_RADIUS);
 }
 
+// Turns a block of float samples that pass full scale down as a whole, so the conversion to s16 below doesn't hard
+// clip them (the harsh distortion of a loud sound). `gain` is carried from block to block: it comes down within
+// the first ~1 ms (a short ramp, not a step) and goes back up slowly.
+static void BlockLimit(float* samples, const u32 count, const u32 channels, float& gain) {
+    float peak = 0.0f;
+    for (u32 i = 0; i < count; i++) {
+        peak = std::max(peak, std::abs(samples[i]));
+    }
+    const float target = peak > 1.0f ? 1.0f / peak : 1.0f;
+    const u32 frames = channels != 0 ? count / channels : 0;
+    const float start = gain;
+    float end = start;
+    u32 ramp = frames;
+    if (target < start) {
+        end = target;
+        ramp = std::min<u32>(frames, 48);
+    } else {
+        end = std::min(target, start + 0.15f); // up to 15% per block
+    }
+    for (u32 i = 0; i < frames; i++) {
+        const float t = ramp != 0 ? std::min(1.0f, static_cast<float>(i + 1) / static_cast<float>(ramp)) : 1.0f;
+        const float g = start + (end - start) * t;
+        for (u32 c = 0; c < channels; c++) {
+            samples[i * channels + c] *= g;
+        }
+    }
+    gain = std::isfinite(end) ? end : 1.0f;
+}
+
 static const s16* ConvertObjectFrameToMonoS16(Port& port, const AudioData& data,
-                                              const u32 granularity) {
+                                              const u32 granularity, float* limit_gain = nullptr) {
     auto& out = port.spatial_scratch;
     out.assign(granularity, 0);
 
@@ -543,12 +584,18 @@ static const s16* ConvertObjectFrameToMonoS16(Port& port, const AudioData& data,
         }
     } else { // FLOAT input
         const float* src = reinterpret_cast<const float*>(data.sample_buffer);
+        std::vector<float> mono(frames);
         for (u32 i = 0; i < frames; i++) {
             float sum = 0.0f;
             for (u32 c = 0; c < channels; c++) {
                 sum += src[i * channels + c];
             }
-            const float v = std::clamp(sum / static_cast<float>(channels), -1.0f, 1.0f);
+            mono[i] = sum / static_cast<float>(channels);
+        }
+        float unused_gain = 1.0f;
+        BlockLimit(mono.data(), frames, 1, limit_gain != nullptr ? *limit_gain : unused_gain);
+        for (u32 i = 0; i < frames; i++) {
+            const float v = std::clamp(mono[i], -1.0f, 1.0f);
             out[i] = static_cast<s16>(v * 32767.0f);
         }
     }
@@ -558,8 +605,9 @@ static const s16* ConvertObjectFrameToMonoS16(Port& port, const AudioData& data,
 
 static const s16* ConvertObjectFrameToPassthroughS16(Port& port, const AudioData& data,
                                                      const u32 granularity,
-                                                     const OrbisAudio3dPassthrough passthrough) {
-    const s16* mono = ConvertObjectFrameToMonoS16(port, data, granularity);
+                                                     const OrbisAudio3dPassthrough passthrough,
+                                                     float* limit_gain = nullptr) {
+    const s16* mono = ConvertObjectFrameToMonoS16(port, data, granularity, limit_gain);
 
     auto& out = port.spatial_scratch_stereo;
     out.assign(granularity * 2, 0);
@@ -670,7 +718,7 @@ static s32 SpatialSubmitBundle(Port& port, SpatialFrameBundle& bundle,
                         alSource3f(src.source, AL_POSITION, 0.0f, 0.0f, 0.0f);
 
                         const s16* stereo = ConvertObjectFrameToPassthroughS16(
-                            port, frame.pcm, granularity, frame.passthrough);
+                            port, frame.pcm, granularity, frame.passthrough, &src.limit_gain);
                         if (!SpatialUploadLocked(src, stereo, granularity * 2 * sizeof(s16),
                                                  AL_FORMAT_STEREO16)) {
                             LOG_WARNING(Lib_Audio3d, "Object {} ring full, dropping frame",
@@ -690,7 +738,7 @@ static s32 SpatialSubmitBundle(Port& port, SpatialFrameBundle& bundle,
                         }
                     }
 
-                    const s16* mono = ConvertObjectFrameToMonoS16(port, frame.pcm, granularity);
+                    const s16* mono = ConvertObjectFrameToMonoS16(port, frame.pcm, granularity, &src.limit_gain);
                     if (!SpatialUploadLocked(src, mono, granularity * sizeof(s16),
                                              AL_FORMAT_MONO16)) {
                         LOG_WARNING(Lib_Audio3d, "Object {} ring full, dropping frame",
@@ -1343,6 +1391,87 @@ static void RetireDrainedObjectsLocked(Port& port) {
     }
 }
 
+// SHADPS4_AUDIO_DUMP=<path> writes the stereo mix of the AudioOut path (see SHADPS4_AUDIO3D_SPATIAL) to
+// <path>.raw.wav (as the game mixed it, only clamped) and <path>.mix.wav (after the limiter), to tell by ear
+// whether a sound is already distorted before it reaches the output device.
+namespace {
+class WavDump {
+public:
+    void Write(const float* samples, const u32 frames) {
+        if (!file) {
+            return;
+        }
+        for (u32 i = 0; i < frames * 2; i++) {
+            const s16 v = static_cast<s16>(std::clamp(samples[i], -1.0f, 1.0f) * 32767.0f);
+            std::fwrite(&v, sizeof(v), 1, file);
+        }
+        data_bytes += frames * 2 * sizeof(s16);
+        if (++writes % 64 == 0) {
+            Finish();
+        }
+    }
+    bool Open(const std::string& path) {
+        file = std::fopen(path.c_str(), "wb+");
+        if (!file) {
+            return false;
+        }
+        Header();
+        return true;
+    }
+
+private:
+    void Header() {
+        const auto put32 = [&](u32 v) { std::fwrite(&v, 4, 1, file); };
+        const auto put16 = [&](u16 v) { std::fwrite(&v, 2, 1, file); };
+        std::fwrite("RIFF", 1, 4, file);
+        put32(36 + data_bytes);
+        std::fwrite("WAVEfmt ", 1, 8, file);
+        put32(16);
+        put16(1);
+        put16(2);
+        put32(48000);
+        put32(48000 * 4);
+        put16(4);
+        put16(16);
+        std::fwrite("data", 1, 4, file);
+        put32(data_bytes);
+    }
+    // Fixes the sizes in the header, so the file plays even if the game is closed without a clean exit.
+    void Finish() {
+        const long end = std::ftell(file);
+        std::fseek(file, 0, SEEK_SET);
+        Header();
+        std::fflush(file);
+        std::fseek(file, end, SEEK_SET);
+    }
+    std::FILE* file{nullptr};
+    u32 data_bytes{0};
+    u32 writes{0};
+};
+
+WavDump& RawDump() {
+    static WavDump dump;
+    return dump;
+}
+WavDump& MixDump() {
+    static WavDump dump;
+    return dump;
+}
+bool DumpEnabled() {
+    static const bool enabled = [] {
+        const char* path = std::getenv("SHADPS4_AUDIO_DUMP");
+        if (path == nullptr || *path == 0) {
+            return false;
+        }
+        const bool ok = RawDump().Open(std::string{path} + ".raw.wav") &&
+                        MixDump().Open(std::string{path} + ".mix.wav");
+        LOG_WARNING(Lib_Audio3d, "SHADPS4_AUDIO_DUMP: {}", ok ? "recording the mix" : "can't open the files");
+        return ok;
+    }();
+    return enabled;
+}
+} // namespace
+
 static u32 ProcessMixQueue(Port& port) {
     const u32 granularity = port.parameters.granularity;
     const u32 out_samples = granularity * AUDIO3D_OUTPUT_NUM_CHANNELS;
@@ -1351,11 +1480,18 @@ static u32 ProcessMixQueue(Port& port) {
     if (!mix_float)
         return ORBIS_AUDIO3D_ERROR_OUT_OF_MEMORY;
 
-    auto mix_in = [&](std::deque<AudioData>& queue, const float gain) {
+    // `last_gain` is the object's gain at the end of its last buffer: this one ramps from it to `gain`, so
+    // a sound whose gain changes at every buffer (a train passing) isn't stepped, which buzzes.
+    auto mix_in = [&](std::deque<AudioData>& queue, const float gain, float* last_gain = nullptr) {
         if (queue.empty())
             return;
 
-        if (gain == 0.0f) {
+        const float start_gain = (last_gain != nullptr && *last_gain >= 0.0f) ? *last_gain : gain;
+        if (last_gain != nullptr) {
+            *last_gain = gain;
+        }
+
+        if (gain == 0.0f && start_gain == 0.0f) {
             AudioData data = queue.front();
             queue.pop_front();
             std::free(data.sample_buffer);
@@ -1367,6 +1503,7 @@ static u32 ProcessMixQueue(Port& port) {
 
         const u32 frames = std::min(granularity, data.num_samples);
         const u32 channels = data.num_channels;
+        const float gain_step = frames != 0 ? (gain - start_gain) / static_cast<float>(frames) : 0.0f;
 
         if (data.format == OrbisAudio3dFormat::ORBIS_AUDIO3D_FORMAT_S16) {
             const s16* src = reinterpret_cast<const s16*>(data.sample_buffer);
@@ -1407,8 +1544,9 @@ static u32 ProcessMixQueue(Port& port) {
                     }
                 }
 
-                mix_float[i * 2 + 0] += left * gain;
-                mix_float[i * 2 + 1] += right * gain;
+                const float frame_gain = start_gain + gain_step * static_cast<float>(i + 1);
+                mix_float[i * 2 + 0] += left * frame_gain;
+                mix_float[i * 2 + 1] += right * frame_gain;
             }
         } else { // FLOAT input
             const float* src = reinterpret_cast<const float*>(data.sample_buffer);
@@ -1447,8 +1585,9 @@ static u32 ProcessMixQueue(Port& port) {
                     }
                 }
 
-                mix_float[i * 2 + 0] += left * gain;
-                mix_float[i * 2 + 1] += right * gain;
+                const float frame_gain = start_gain + gain_step * static_cast<float>(i + 1);
+                mix_float[i * 2 + 0] += left * frame_gain;
+                mix_float[i * 2 + 1] += right * frame_gain;
             }
         }
 
@@ -1480,7 +1619,7 @@ static u32 ProcessMixQueue(Port& port) {
         }
     } else {
         for (auto& [obj_id, obj] : port.objects) {
-            mix_in(obj.pcm_queue, GetObjectGain(obj));
+            mix_in(obj.pcm_queue, GetObjectGain(obj), &obj.last_gain);
         }
     }
 
@@ -1488,6 +1627,18 @@ static u32 ProcessMixQueue(Port& port) {
     if (!mix_s16) {
         std::free(mix_float);
         return ORBIS_AUDIO3D_ERROR_OUT_OF_MEMORY;
+    }
+
+    // The objects and the bed folded together can pass full scale, and a hard clip there is loud
+    // and scratchy. What would pass it is turned down as a whole, smoothly, instead; the clamp
+    // stays as the last guard.
+    static_assert(AUDIO3D_OUTPUT_NUM_CHANNELS == 2, "the limiter below pairs left and right");
+    if (DumpEnabled()) {
+        RawDump().Write(mix_float, granularity);
+    }
+    port.limiter.Process(mix_float, granularity);
+    if (DumpEnabled()) {
+        MixDump().Write(mix_float, granularity);
     }
 
     for (u32 i = 0; i < out_samples; i++) {
@@ -1523,9 +1674,16 @@ static u32 ProcessMixQueue(Port& port) {
                     }
                 } else { // FLOAT
                     const float* src = reinterpret_cast<const float*>(data.sample_buffer);
+                    std::vector<float> bed(size_t(frames) * bed_ch, 0.0f);
                     for (u32 i = 0; i < frames; i++) {
                         for (u32 c = 0; c < copy_ch; c++) {
-                            const float v = std::clamp(src[i * src_ch + c], -1.0f, 1.0f);
+                            bed[i * bed_ch + c] = src[i * src_ch + c];
+                        }
+                    }
+                    BlockLimit(bed.data(), frames * bed_ch, bed_ch, port.bed_limit_gain);
+                    for (u32 i = 0; i < frames; i++) {
+                        for (u32 c = 0; c < copy_ch; c++) {
+                            const float v = std::clamp(bed[i * bed_ch + c], -1.0f, 1.0f);
                             native[i * bed_ch + c] = static_cast<s16>(v * 32767.0f);
                         }
                     }
