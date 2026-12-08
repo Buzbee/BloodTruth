@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cmath>
 #include <thread>
+#include <cstdio>
 #include <cstdlib>
 #include <string_view>
 #include <vector>
@@ -1390,6 +1391,87 @@ static void RetireDrainedObjectsLocked(Port& port) {
     }
 }
 
+// SHADPS4_AUDIO_DUMP=<path> writes the stereo mix of the AudioOut path (see SHADPS4_AUDIO3D_SPATIAL) to
+// <path>.raw.wav (as the game mixed it, only clamped) and <path>.mix.wav (after the limiter), to tell by ear
+// whether a sound is already distorted before it reaches the output device.
+namespace {
+class WavDump {
+public:
+    void Write(const float* samples, const u32 frames) {
+        if (!file) {
+            return;
+        }
+        for (u32 i = 0; i < frames * 2; i++) {
+            const s16 v = static_cast<s16>(std::clamp(samples[i], -1.0f, 1.0f) * 32767.0f);
+            std::fwrite(&v, sizeof(v), 1, file);
+        }
+        data_bytes += frames * 2 * sizeof(s16);
+        if (++writes % 64 == 0) {
+            Finish();
+        }
+    }
+    bool Open(const std::string& path) {
+        file = std::fopen(path.c_str(), "wb+");
+        if (!file) {
+            return false;
+        }
+        Header();
+        return true;
+    }
+
+private:
+    void Header() {
+        const auto put32 = [&](u32 v) { std::fwrite(&v, 4, 1, file); };
+        const auto put16 = [&](u16 v) { std::fwrite(&v, 2, 1, file); };
+        std::fwrite("RIFF", 1, 4, file);
+        put32(36 + data_bytes);
+        std::fwrite("WAVEfmt ", 1, 8, file);
+        put32(16);
+        put16(1);
+        put16(2);
+        put32(48000);
+        put32(48000 * 4);
+        put16(4);
+        put16(16);
+        std::fwrite("data", 1, 4, file);
+        put32(data_bytes);
+    }
+    // Fixes the sizes in the header, so the file plays even if the game is closed without a clean exit.
+    void Finish() {
+        const long end = std::ftell(file);
+        std::fseek(file, 0, SEEK_SET);
+        Header();
+        std::fflush(file);
+        std::fseek(file, end, SEEK_SET);
+    }
+    std::FILE* file{nullptr};
+    u32 data_bytes{0};
+    u32 writes{0};
+};
+
+WavDump& RawDump() {
+    static WavDump dump;
+    return dump;
+}
+WavDump& MixDump() {
+    static WavDump dump;
+    return dump;
+}
+bool DumpEnabled() {
+    static const bool enabled = [] {
+        const char* path = std::getenv("SHADPS4_AUDIO_DUMP");
+        if (path == nullptr || *path == 0) {
+            return false;
+        }
+        const bool ok = RawDump().Open(std::string{path} + ".raw.wav") &&
+                        MixDump().Open(std::string{path} + ".mix.wav");
+        LOG_WARNING(Lib_Audio3d, "SHADPS4_AUDIO_DUMP: {}", ok ? "recording the mix" : "can't open the files");
+        return ok;
+    }();
+    return enabled;
+}
+} // namespace
+
 static u32 ProcessMixQueue(Port& port) {
     const u32 granularity = port.parameters.granularity;
     const u32 out_samples = granularity * AUDIO3D_OUTPUT_NUM_CHANNELS;
@@ -1551,7 +1633,13 @@ static u32 ProcessMixQueue(Port& port) {
     // and scratchy. What would pass it is turned down as a whole, smoothly, instead; the clamp
     // stays as the last guard.
     static_assert(AUDIO3D_OUTPUT_NUM_CHANNELS == 2, "the limiter below pairs left and right");
+    if (DumpEnabled()) {
+        RawDump().Write(mix_float, granularity);
+    }
     port.limiter.Process(mix_float, granularity);
+    if (DumpEnabled()) {
+        MixDump().Write(mix_float, granularity);
+    }
 
     for (u32 i = 0; i < out_samples; i++) {
         float v = std::clamp(mix_float[i], -1.0f, 1.0f);
