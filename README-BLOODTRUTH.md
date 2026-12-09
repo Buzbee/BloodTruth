@@ -1,12 +1,19 @@
 # Blood & Truth PC VR prototype
 
-An experimental Windows OpenXR port based on shadPS4, with integration work inherited from AstroQuest and Farpoint. Version 0.2.0 is a development preview, not a finished or bug-free port.
+An experimental Windows OpenXR port based on shadPS4, with integration work inherited from AstroQuest and Farpoint. Version 0.2.1-test is a development preview, not a finished or bug-free port.
 
 ## Status
 
 Local testing reached gameplay after calibration and ran ~87-90 FPS at 2.0x resolution on Quest 3 / VirtualDesktopXR. Two tracked controllers and corrected hand mapping are implemented. Original, High (1440 x 1632 per eye), and Ultra (8x original pixel count) resolution options are available.
 
-### What's new in v0.2.0
+### What's new in v0.2.1-test
+
+- **Blood & Truth 1.00 and 1.12**: the launcher has a **Game version** box. Pick 1.00 or 1.12 and give the `eboot.bin` of that version; the launcher remembers one path for each. The version is read from the `eboot.bin`'s SHA-256, not from `param.sfo`, because a game with the 1.12 patch merged in can still say 1.00 in its metadata. An `eboot.bin` that is neither version is refused, and so is one that does not match the selected version.
+- **Prebuilt test package**: each `v*` tag builds a Windows ZIP on GitHub (**Releases**), with the emulator, the launcher and `Play Blood and Truth.bat`.
+
+**Test release:** the version box and the packaged ZIP are new and have only been checked by reading the code and by the build, not on a headset. Audio is unchanged from v0.2.0. Some sounds, such as a train going past, can still be distorted.
+
+### What was new in v0.2.0
 
 - **Deferred lighting & decal fix (`S_WQM_B64`)**: Implemented 4-bit aligned quad expansion for `S_WQM_B64` in the GCN shader recompiler (previously a no-op that dropped 29/32 lanes across 61 fragment shaders, including the main deferred lighting/decal pass).
 - **Dynamic Resolution Scaling (DRS) flash/stretch fix**: Fixed `TextureCache::ResolveOverlap` width aliasing within the same aligned pitch (preventing wrong-width/alternating-frame eye targets on DRS steps) and added active sub-rect `source_uv` / `overlay_uv` scaling in HMD presentation.
@@ -18,11 +25,11 @@ Local testing reached gameplay after calibration and ran ~87-90 FPS at 2.0x reso
 ## First installation
 
 1. Install the Microsoft Visual C++ 2015-2022 x64 runtime. A Vulkan-capable GPU, Windows x64, an active OpenXR runtime, and a VR headset with two tracked controllers are required.
-2. Extract the release ZIP into its own folder.
+2. Download the ZIP of the latest release (**Releases**, a pre-release while this is a test) and extract it into its own folder.
 3. Supply your own complete extracted **Blood & Truth CUSA11108 version 1.00 or 1.12** game (the launcher's **Game version** box picks which; each version remembers its own `eboot.bin` path, and the version is told from the `eboot.bin`'s hash, as a merged game's `param.sfo` can still say 1.00), including matching metadata. Put `eboot.bin` at `games/CUSA11108/files/uroot/eboot.bin` relative to the folder containing `Play Blood and Truth.bat`. Keep the complete game directory structure, including `sce_sys/param.sfo`. Alternatively enter another extracted `eboot.bin` path in the launcher. This package does not extract PKG files.
 4. Connect the headset, wake both controllers, and open `Play Blood and Truth.bat`. Select resolution and mirror FPS, then start.
 
-No game files, console firmware, saves, shader caches or personal logs are included. Only the exact supported game executable is accepted. Saves are created under `pc-vr/user/home/1000/savedata/`; logs are under `pc-vr/user/log/`. Keep the entire user folder when transferring your own progress between prototype installations.
+No game files, console firmware, saves, shader caches or personal logs are included. Only the exact 1.00 and 1.12 game executables are accepted. Saves are created under `bloodtruth-launcher/user/home/1000/savedata/`; logs are under `bloodtruth-launcher/user/log/`. Keep the entire user folder when transferring your own progress between prototype installations.
 
 ## Controls
 
